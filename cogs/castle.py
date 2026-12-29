@@ -133,7 +133,7 @@ class CastleTracker(commands.Cog):
             embed = discord.Embed(
                 title=f"🏰 {display_title}", description=description, color=0x00FFFF
             )
-            footer = "系統：O(1) 極速據點掃描器 (修正官方漏字Bug)"
+            footer = "系統：據點稅收即時掃描器"
             if failed_servers:
                 footer = (
                     f"部分缺資料：{len(failed_servers)}/{len(SERVER_MAP)} 服失敗 | "

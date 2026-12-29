@@ -1,0 +1,38 @@
+# Version control & local secrets
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+# Local deployment & runtime data
+compose.yaml
+docker-compose.yml
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+*.corrupt.bak
+.bot.lock
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Tests, linting, and dev tooling
+tests/
+.github/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+requirements-dev.txt
+pytest.ini
+mypy.ini
+ruff.toml
+README.md
+LICENSE

@@ -42,7 +42,9 @@ class RankTracker(commands.Cog):
             target_group_id, target_world_id = SERVER_MAP[target_server]
             display_title = f"【{target_server}】{filter_msg}TOP {count}"
 
-        processing_msg = await ctx.send(f"🔍 正在潛入橘子主機，彙整 {display_title} 即時戰情...")
+        processing_msg = await ctx.send(
+            f"🔍 正在連線官網排行榜 API，彙整 {display_title} 即時戰情..."
+        )
 
         try:
             client = get_ranking_client(self.bot)

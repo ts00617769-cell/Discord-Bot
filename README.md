@@ -4,6 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12-3776AB?logo=python&logoColor=white)
 ![discord.py](https://img.shields.io/badge/discord.py-2.5-5865F2?logo=discord&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20%2B%20RW%2FRO%20Split-003B57?logo=sqlite&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-221%20passed%20%7C%2078%25%20core%20cov-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 一套以 **Python `asyncio` + `discord.py` + SQLite** 建置的非同步戰情資料管線與 Discord Bot：每 10 分鐘多伺服器快照擷取、練功時速異常偵測、跨服改名／轉服追蹤（Entity Resolution）、據點稅收掃描，以及戰情室自動化巡檢與娛樂指令。
@@ -18,7 +19,7 @@
 - **跨服實體比對（Entity Resolution）**：[`services/player_search_engine.py`](services/player_search_engine.py) 與 [`services/transfer_detect.py`](services/transfer_detect.py) 結合經驗值軌跡、討伐等級、職業相容性、因果時間窗與官方轉服／轉職活動期，追蹤角色改名與跨服移動，並將查詢結果的「正確／錯誤」回饋持久化至 `search_feedback` 資料表供準確率追蹤。
 - **SQLite 長跑效能與鎖庫治理**：[`db/connection.py`](db/connection.py) 與 [`db/schema.py`](db/schema.py) 採用 WAL 模式、寫入連線（`asyncio.Lock` 串行化）與唯讀連線（URI `mode=ro`）分離、版本化 Schema Migration（v10）、`player_profile` denormalized 統計表、覆蓋索引，以及每日凌晨 04:15 時間盒分批資料瘦身，避免低 I/O 環境下發生 `database is locked`。
 - **單例保護與 Fail-Closed 安全設計**：跨平台 OS 檔案鎖（[`.bot.lock`](db/singleton_lock.py)）＋資料庫層指令去重（[`services/cmd_dedupe.py`](services/cmd_dedupe.py)）防止雙開與重複回覆；必要模組掛載失敗拒絕半殘啟動；機密指令白名單採 **fail-closed**（未設定即全拒絕，並自動檢查討論串／論壇父頻道）。
-- **完全解耦與自動化品質保證**：核心業務全部抽離至 `services/` 與 `db/`（不依賴 Discord 物件），提供 29 支無外部依賴單元測試，並透過 GitHub Actions 在 Python 3.10 / 3.12 上執行 `ruff`、`mypy` 與 `pytest --cov`。
+- **完全解耦與自動化品質保證**：核心業務全部抽離至 `services/` 與 `db/`（不依賴 Discord 物件），提供 **30 支測試檔、221 個無外部依賴單元測試**（核心層 `services/` + `db/` 覆蓋率 **78%**），並透過 GitHub Actions 在 Python 3.10 / 3.12 上執行 `ruff`、`mypy`（核心層嚴格模式）與 `pytest --cov`。
 
 ---
 
@@ -45,6 +46,17 @@ flowchart LR
 
 ---
 
+## 設計權衡（Design Trade-offs）
+
+| 面向 | 設計選擇 | 背後考量與取捨 |
+|------|----------|----------------|
+| **儲存引擎** | SQLite（WAL + RW/RO 分離）而非獨立 PostgreSQL | 鎖定單機低維運與單檔備份；透過 `asyncio.Lock` 串行寫入、URI `mode=ro` 唯讀重查詢與 OS 檔案鎖（`.bot.lock`）確保單例一致性，明確取捨橫向多實例擴展。 |
+| **查詢加速** | `player_profile` Denormalized 摘要表＋覆蓋索引 | 避免 `!尋人` 每次全表掃描歷史快照；以寫入端增量維護換取秒級查詢，並提供啟動就緒檢核與 `!重建履歷`／離線重建機制保持一致。 |
+| **資料清理** | 凌晨時間盒分批刪除＋離線 `VACUUM` | 線上排程設時間盒與批次上限，避免長交易卡死每 10 分鐘快照寫入；需要全表重排的 `VACUUM` 抽離至離線 CLI（`cleanup_db.py`）執行。 |
+| **轉服防誤報** | 快照品質門檻＋官方活動時間窗 | 單服總榜成功且人數達標才計入完整快照，搭配官方領域轉移／轉職時間窗收斂候選，避免外部 API 局部失敗造成假警報。 |
+
+---
+
 ## 專案結構
 
 | 路徑 | 職責 |
@@ -55,7 +67,7 @@ flowchart LR
 | [`db/`](db/) | SQLite PRAGMA 調校、讀寫分離連線、版本化 Schema Migration（v10）與檔案鎖 |
 | [`cleanup_db.py`](cleanup_db.py) | 離線資料瘦身、VACUUM、建索引與履歷重建工具（支援 `--dry-run`／`--for-search`） |
 | [`game_data.py`](game_data.py) | `SERVER_MAP`、時空縫隙首領時段常數 |
-| [`tests/`](tests/) | 29 支純邏輯與 SQLite 整合單元測試（無需連 Discord／官網） |
+| [`tests/`](tests/) | 30 支測試檔（221 個測試案例，無需連 Discord／官網） |
 | [`Dockerfile`](Dockerfile) / [`compose.example.yaml`](compose.example.yaml) | 非 `root` 容器映像與 Docker Compose 部署範例 |
 
 ---

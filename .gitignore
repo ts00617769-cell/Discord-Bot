@@ -1,24 +1,25 @@
+# Environment & local deployment
 .env
 compose.yaml
-guild_data.db
-__pycache__/
-.bot.lock
-prasia_data.db-shm
-prasia_data.db-wal
-.pytest_cache/
-.venv/
-venv/
-*.pyc
-_boot_out.txt
-_q_out2.txt
-_tmp_events/
 
-# Google Sheets API 服務帳號金鑰
-service_account.json
-bank_ledger.json
-prasia_data.db
-*.db.bak
-*.corrupt.bak
-prasia_data.db*
+# Runtime database & process lock
+data/
+.bot.lock
+*.db
 *.db-wal
 *.db-shm
+*.db.bak
+*.corrupt.bak
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Testing, coverage & static analysis caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
