@@ -287,6 +287,8 @@ class PlayerSearchStore:
 
         window_fwd = f'+{int(window_days)} days'
         window_back = f'-{int(window_days)} days'
+        params_fwd_base: tuple[object, ...]
+        params_back_base: tuple[object, ...]
 
         if use_denorm:
             sql_fwd = f'''
