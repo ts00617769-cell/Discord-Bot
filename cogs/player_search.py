@@ -44,9 +44,21 @@ logger = logging.getLogger(__name__)
 
 
 class PlayerSearchFeedbackView(discord.ui.View):
-    def __init__(self, author_id: int):
+    def __init__(
+        self,
+        author_id: int,
+        *,
+        bot=None,
+        target_name: str = "",
+        server_name: str = "",
+        result_kind: str = "",
+    ):
         super().__init__(timeout=180.0)
         self.author_id = author_id
+        self.bot = bot
+        self.target_name = target_name
+        self.server_name = server_name
+        self.result_kind = result_kind
         self.message = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -63,11 +75,47 @@ class PlayerSearchFeedbackView(discord.ui.View):
     async def btn_incorrect(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._handle_feedback(interaction, "錯誤")
 
+    async def _persist_feedback(self, user_id: int, verdict: str) -> None:
+        if self.bot is None or getattr(self.bot, "db", None) is None:
+            return
+        created_at = now_naive_taipei().strftime("%Y-%m-%d %H:%M:%S")
+
+        async def _write() -> None:
+            await self.bot.db.execute(
+                """
+                INSERT INTO search_feedback
+                    (user_id, target_name, server_name, result_kind, verdict, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(user_id),
+                    self.target_name,
+                    self.server_name,
+                    self.result_kind,
+                    verdict,
+                    created_at,
+                ),
+            )
+            await self.bot.db.commit()
+
+        await run_locked(bot_write_lock(self.bot), _write)
+
     async def _handle_feedback(self, interaction: discord.Interaction, result: str):
         for child in self.children:
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
-        logger.info(f"Player search feedback from {interaction.user.id}: {result}")
+        logger.info(
+            "Player search feedback user=%s target=%r server=%r kind=%s verdict=%s",
+            interaction.user.id,
+            self.target_name,
+            self.server_name,
+            self.result_kind,
+            result,
+        )
+        try:
+            await self._persist_feedback(interaction.user.id, result)
+        except sqlite3.DatabaseError as e:
+            logger.warning("Failed to persist player search feedback: %s", e)
         try:
             await interaction.response.edit_message(view=self)
             await interaction.followup.send("感謝您的回報！已記錄此結果。", ephemeral=True)
@@ -142,7 +190,13 @@ class PlayerSearch(commands.Cog):
                 payload = get_cached_search(cache_key)
                 if payload:
                     if payload.get("kind") == "embeds":
-                        view = PlayerSearchFeedbackView(ctx.author.id)
+                        view = PlayerSearchFeedbackView(
+                            ctx.author.id,
+                            bot=self.bot,
+                            target_name=name,
+                            server_name=server or "",
+                            result_kind=str(payload.get("result_kind") or "cached"),
+                        )
                         await self._deliver_embeds(ctx, processing_msg, payload["embeds"], view=view)
                         return
                     if payload.get("kind") == "text":
@@ -188,9 +242,16 @@ class PlayerSearch(commands.Cog):
                         show_confidence=True,
                     )
                     set_cached_search(
-                        cache_key, {"kind": "embeds", "embeds": embeds}
+                        cache_key,
+                        {"kind": "embeds", "embeds": embeds, "result_kind": "soft"},
                     )
-                    view = PlayerSearchFeedbackView(ctx.author.id)
+                    view = PlayerSearchFeedbackView(
+                        ctx.author.id,
+                        bot=self.bot,
+                        target_name=name,
+                        server_name=server or "",
+                        result_kind="soft",
+                    )
                     await self._deliver_embeds(ctx, processing_msg, embeds, view=view)
                     return
 
@@ -214,9 +275,16 @@ class PlayerSearch(commands.Cog):
                     footer="V6：denorm stats・tiered margin・covering indexes",
                 )
                 set_cached_search(
-                    cache_key, {"kind": "embeds", "embeds": embeds}
+                    cache_key,
+                    {"kind": "embeds", "embeds": embeds, "result_kind": "high"},
                 )
-                view = PlayerSearchFeedbackView(ctx.author.id)
+                view = PlayerSearchFeedbackView(
+                    ctx.author.id,
+                    bot=self.bot,
+                    target_name=name,
+                    server_name=server or "",
+                    result_kind="high",
+                )
                 await self._deliver_embeds(ctx, processing_msg, embeds, view=view)
 
         except sqlite3.DatabaseError as e:

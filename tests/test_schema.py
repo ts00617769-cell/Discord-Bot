@@ -47,6 +47,7 @@ async def test_apply_migrations_fresh_db(tmp_path):
         assert "alert_dedupe" in tables
         assert "transfer_missing" in tables
         assert "bot_instance_lock" in tables
+        assert "search_feedback" in tables
         assert "member_registry" not in tables
 
         async with db.execute("PRAGMA table_info(player_profile)") as cur:

@@ -206,3 +206,34 @@ def test_resolve_class_key():
 
 def test_escape_like():
     assert escape_like("a%b_c\\d") == "a\\%b\\_c\\\\d"
+
+
+@pytest.mark.asyncio
+async def test_beanfun_cache_evicts_oldest_when_full():
+    session = MagicMock()
+    http = BeanfunClient(session, cache_ttl=60.0, cache_max_entries=2, max_retries=0)
+    http._post_once = AsyncMock(  # type: ignore[method-assign]
+        side_effect=[
+            FetchResult(ok=True, players=[{"v": 1}]),
+            FetchResult(ok=True, players=[{"v": 2}]),
+            FetchResult(ok=True, players=[{"v": 3}]),
+            FetchResult(ok=True, players=[{"v": 11}]),
+        ]
+    )
+
+    await http.post_json("https://example.invalid", {"id": 1})
+    await http.post_json("https://example.invalid", {"id": 2})
+    assert http.cache_size() == 2
+
+    # 讀取 id=1 讓它變最新，插入 id=3 應淘汰 id=2
+    hit = await http.post_json("https://example.invalid", {"id": 1})
+    assert hit.from_cache is True
+
+    await http.post_json("https://example.invalid", {"id": 3})
+    assert http.cache_size() == 2
+
+    still_cached = await http.post_json("https://example.invalid", {"id": 1})
+    assert still_cached.from_cache is True
+    evicted = await http.post_json("https://example.invalid", {"id": 2})
+    assert evicted.from_cache is False
+    assert http._post_once.await_count == 4

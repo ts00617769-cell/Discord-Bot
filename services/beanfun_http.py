@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -23,6 +24,7 @@ DEFAULT_HEADERS = {
 
 _API_SEMAPHORE = asyncio.Semaphore(5)
 _DEFAULT_CACHE_TTL = 45.0
+_DEFAULT_CACHE_MAX_ENTRIES = 256
 _DEFAULT_MAX_RETRIES = 2
 
 
@@ -81,19 +83,29 @@ class BeanfunClient:
         concurrency: int = 5,
         *,
         cache_ttl: float = _DEFAULT_CACHE_TTL,
+        cache_max_entries: int = _DEFAULT_CACHE_MAX_ENTRIES,
         max_retries: int = _DEFAULT_MAX_RETRIES,
     ):
         self.session = session
         self._sem = _API_SEMAPHORE if concurrency == 5 else asyncio.Semaphore(concurrency)
         self._cache_ttl = max(0.0, float(cache_ttl))
+        self._cache_max_entries = max(0, int(cache_max_entries))
         self._max_retries = max(0, int(max_retries))
-        self._cache: dict[str, _CacheEntry] = {}
+        self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
 
     def clear_cache(self) -> None:
         self._cache.clear()
 
+    def cache_size(self) -> int:
+        return len(self._cache)
+
+    def _purge_expired(self, now: float) -> None:
+        expired = [k for k, entry in self._cache.items() if now >= entry.expires_at]
+        for key in expired:
+            self._cache.pop(key, None)
+
     def _get_cached(self, key: str) -> Optional[FetchResult]:
-        if self._cache_ttl <= 0:
+        if self._cache_ttl <= 0 or self._cache_max_entries <= 0:
             return None
         entry = self._cache.get(key)
         if not entry:
@@ -101,6 +113,7 @@ class BeanfunClient:
         if time.monotonic() >= entry.expires_at:
             self._cache.pop(key, None)
             return None
+        self._cache.move_to_end(key)
         return FetchResult(
             ok=entry.result.ok,
             players=list(entry.result.players),
@@ -109,12 +122,17 @@ class BeanfunClient:
         )
 
     def _store_cache(self, key: str, result: FetchResult) -> None:
-        if self._cache_ttl <= 0 or not result.ok:
+        if self._cache_ttl <= 0 or self._cache_max_entries <= 0 or not result.ok:
             return
+        now = time.monotonic()
+        self._purge_expired(now)
         self._cache[key] = _CacheEntry(
             result=FetchResult(ok=True, players=list(result.players), error=None),
-            expires_at=time.monotonic() + self._cache_ttl,
+            expires_at=now + self._cache_ttl,
         )
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._cache_max_entries:
+            self._cache.popitem(last=False)
 
     async def _post_once(
         self,

@@ -32,5 +32,5 @@ jobs:
       - name: Run mypy (services + db + bot + cogs + cleanup)
         run: mypy services db bot.py cogs cleanup_db.py
 
-      - name: Run pytest
-        run: pytest -q
+      - name: Run pytest with coverage
+        run: pytest -q --cov=services --cov=db --cov-report=term-missing

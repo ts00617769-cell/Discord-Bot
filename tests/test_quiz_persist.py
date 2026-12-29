@@ -10,7 +10,7 @@ import aiosqlite
 import discord
 import pytest
 
-from cogs.quiz import QuizSystem, _empty_poll
+from cogs.quiz import QuizSystem, QuizView, _empty_poll
 from db.schema import apply_migrations
 from services.timeutil import TAIPEI
 
@@ -306,3 +306,14 @@ async def test_check_active_quiz_resume_restores_poll(tmp_path):
         bot.add_view.assert_called_once()
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_normal_quiz_view_has_unique_button_ids():
+    v1 = QuizView(QUESTION)
+    v2 = QuizView(QUESTION)
+    ids1 = {getattr(child, "custom_id", None) for child in v1.children}
+    ids2 = {getattr(child, "custom_id", None) for child in v2.children}
+    assert v1.timeout == 3600.0
+    assert len(ids1) == len(QUESTION["options"])
+    assert ids1.isdisjoint(ids2)

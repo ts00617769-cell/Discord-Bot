@@ -1,201 +1,179 @@
-# 波拉西亞戰記 Discord 戰情機器人
+# 波拉西亞戰記 Discord 戰情雷達與資料管線
 
-專為《波拉西亞戰記》旅團／戰情室打造的 Discord bot：即時排名、經驗測速、轉服尋人、稅收掃描，以及時空縫隙與娛樂指令。
+[![CI](https://github.com/ts00617769-cell/Discord-Bot/actions/workflows/ci.yml/badge.svg)](https://github.com/ts00617769-cell/Discord-Bot/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12-3776AB?logo=python&logoColor=white)
+![discord.py](https://img.shields.io/badge/discord.py-2.5-5865F2?logo=discord&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-WAL%20%2B%20RW%2FRO%20Split-003B57?logo=sqlite&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-資料來源：[Wars of Prasia 官網](https://warsofprasia.beanfun.com/) Ranking 等 API（非官方工具）。
+一套以 **Python `asyncio` + `discord.py` + SQLite** 建置的非同步戰情資料管線與 Discord Bot：每 10 分鐘多伺服器快照擷取、練功時速異常偵測、跨服改名／轉服追蹤（Entity Resolution）、據點稅收掃描，以及戰情室自動化巡檢與娛樂指令。
 
----
-
-## 需求
-
-- Python **3.10+**
-- 可連外網（beanfun 官網 API）
-- Discord 應用程式需開啟 **Message Content Intent**（本 bot **不需** Members Intent）
-- 專案根目錄需有 `quiz.json`（心理測驗）
+> 資料來源：[Wars of Prasia 官網](https://warsofprasia.beanfun.com/) 公開 Ranking / Territory API（非官方旅團自用工具）。
 
 ---
 
-## 安裝
+## 核心工程亮點（Engineering Highlights）
 
-```bash
-pip install -r requirements.txt
-copy .env.example .env   # Windows
-# cp .env.example .env   # macOS / Linux
+- **高可靠性非同步資料管線**：[`services/beanfun_http.py`](services/beanfun_http.py) 與 [`services/ranking_api.py`](services/ranking_api.py) 統一控管 Semaphore 併發限流、指數退避重試與 Bounded LRU + TTL 快取，並以「快照品質門檻」（總榜成功且合併人數達標）阻擋 API 局部殘缺造成假轉服警報。
+- **跨服實體比對（Entity Resolution）**：[`services/player_search_engine.py`](services/player_search_engine.py) 與 [`services/transfer_detect.py`](services/transfer_detect.py) 結合經驗值軌跡、討伐等級、職業相容性、因果時間窗與官方轉服／轉職活動期，追蹤角色改名與跨服移動，並將查詢結果的「正確／錯誤」回饋持久化至 `search_feedback` 資料表供準確率追蹤。
+- **SQLite 長跑效能與鎖庫治理**：[`db/connection.py`](db/connection.py) 與 [`db/schema.py`](db/schema.py) 採用 WAL 模式、寫入連線（`asyncio.Lock` 串行化）與唯讀連線（URI `mode=ro`）分離、版本化 Schema Migration（v10）、`player_profile` denormalized 統計表、覆蓋索引，以及每日凌晨 04:15 時間盒分批資料瘦身，避免低 I/O 環境下發生 `database is locked`。
+- **單例保護與 Fail-Closed 安全設計**：跨平台 OS 檔案鎖（[`.bot.lock`](db/singleton_lock.py)）＋資料庫層指令去重（[`services/cmd_dedupe.py`](services/cmd_dedupe.py)）防止雙開與重複回覆；必要模組掛載失敗拒絕半殘啟動；機密指令白名單採 **fail-closed**（未設定即全拒絕，並自動檢查討論串／論壇父頻道）。
+- **完全解耦與自動化品質保證**：核心業務全部抽離至 `services/` 與 `db/`（不依賴 Discord 物件），提供 29 支無外部依賴單元測試，並透過 GitHub Actions 在 Python 3.10 / 3.12 上執行 `ruff`、`mypy` 與 `pytest --cov`。
+
+---
+
+## 系統架構
+
+```mermaid
+flowchart LR
+    API["Beanfun Ranking / Territory API"] --> HTTP["BeanfunClient<br/>Semaphore / Retry / Bounded LRU Cache"]
+    HTTP --> Ranking["RankingClient<br/>多服總榜 + 職業榜合併與品質判定"]
+    Ranking --> Tracker["ExpTracker (10m Loop)"]
+
+    Tracker -->|"asyncio.Lock 串行寫入"| DBW["SQLite WAL (RW)<br/>exp_history / player_profile / dedupe"]
+    DBW -.->|"URI mode=ro"| DBR["SQLite (RO)<br/>重查詢專用連線"]
+
+    DBR --> Search["PlayerSearchEngine<br/>改名與跨服實體比對"]
+    DBR --> Alerts["Overspeed & Transfer<br/>異常偵測 + 去重"]
+    DBW --> Maint["WarRoom 維護排程<br/>時間盒瘦身 + 每週健康摘要"]
+
+    Search --> Cogs["Discord Cogs & Hybrid Commands<br/>fail-closed 白名單 + cmd_dedupe"]
+    Alerts --> Cogs
+    Maint --> Cogs
+    Cogs --> Discord["Discord 戰情室與公開頻道"]
 ```
 
-編輯 `.env` 後啟動：
-
-```bash
-python bot.py
-```
-
-看到登入成功與模組掛載即就緒。同一台機器若重複啟動，檔案鎖（`.bot.lock`）會擋住第二個實例，避免指令回兩次。
-
-開發依賴（測試／lint）：
-
-```bash
-pip install -r requirements-dev.txt
-pytest -q
-ruff check .
-```
-
 ---
 
-## 環境變數
-
-完整註解見 [`.env.example`](.env.example)。摘要如下。
-
-### 必填／強烈建議
-
-| 變數 | 說明 |
-|------|------|
-| `DISCORD_TOKEN` | 機器人 Token |
-| `ALLOWED_COMMAND_CHANNELS` | 機密指令白名單頻道 ID（逗號分隔）。**留空＝全部拒絕（fail-closed）** |
-| `EXP_ALERT_CHANNEL_ID` | 超速警報頻道 |
-| `BOSS_REMINDER_CHANNEL_ID` | 時空縫隙 Boss 提醒頻道 |
-| `QUIZ_CHANNEL_ID` | 每日盲投測驗頻道 |
-
-### 選填
-
-| 變數 | 預設／說明 |
-|------|------------|
-| `TRANSFER_ALERT_CHANNEL_ID` | 轉服／改名警報頻道（未設則不發） |
-| `WAR_ROOM_CHANNEL_ID` | 戰情室日誌／錯誤／健康摘要 |
-| `QUIZ_POST_TIME` / `QUIZ_REVEAL_TIME` | 盲投發布／開獎時間（台北，預設 `12:00` / `18:00`） |
-| `EXP_ALERT_THRESHOLD` | 超速門檻（經驗／小時，預設 `200000000000`＝2000 億） |
-| `EXP_ALERT_SEND_CLEAR` | 設 `1` 時無超速者也送綠訊巡檢（預設關閉） |
-| `SNAPSHOT_MIN_SERVERS` | 完整快照最少「品質達標」服數（預設＝`SERVER_MAP` 全服） |
-| `SNAPSHOT_MIN_PLAYERS` | 單服算完整所需最少玩家人數（預設 `30`） |
-| `DB_PATH` | SQLite 路徑（預設專案根 `prasia_data.db`；**建議本機 SSD**，NAS 易 `database is locked`） |
-| `SKIP_DB_QUICK_CHECK` | 設 `1` 略過啟動 `PRAGMA quick_check`（大庫／NAS **建議開啟**） |
-| `RANKING_CACHE_TTL` | Ranking 成功快取秒數（預設 `45`；`0`＝關閉） |
-
-跨主機請勿共用同一個 `DB_PATH`；本機以 `.bot.lock` 擋同機雙開。同一 Token 只能跑一個實例。
-
-**NAS／`database is locked` 維運檢查（止血優先）：**
-
-1. 同一 `DB_PATH` **只跑一個** bot 容器／主機（雙開會互相鎖死）。
-2. 執行 `cleanup_db.py`（含 `--for-search`／VACUUM）前**先停 bot**；勿用 `--force` 硬搶還在寫的庫。
-3. NAS 部署設 `SKIP_DB_QUICK_CHECK=1`，避免啟動 `quick_check` 長鎖。
-4. 儘可能把 `DB_PATH` 指到容器本機碟／SSD；NAS 只當備份同步目標。
-
-開服／合服後請更新 [`game_data.py`](game_data.py) 的 `SERVER_MAP`，再用擁有者指令 `!伺服器檢查` 探活。
-
----
-
-## 指令一覽
-
-前綴皆為 `!`；`尋人`／`排名`／`測速` 另支援 hybrid slash。遊戲內可用 `!指令`／`!機密指令` 查看。
-
-### 公開（任何頻道）
-
-| 指令 | 說明 |
-|------|------|
-| `!指令` | 公開操作手冊 |
-| `!討伐` / `!討伐排名` | 各服總榜+職業榜合併後依討伐重排 TOP 100 |
-| `!稅收 [數量] [伺服器]` | 據點鑽石／紅寶石稅收 |
-| `!時空` | 今日時空縫隙召喚時段 |
-| `!鍊成 [階級]` | 四合一鍊成模擬 |
-| `!塔羅` | 抽大阿爾克那 |
-| `!星座` / `!運勢 [星座]` | 每日星座運勢 |
-| `!測驗` | 即開心理測驗 |
-
-### 機密（限 `ALLOWED_COMMAND_CHANNELS`，討論串／論壇貼文會一併檢查父頻道）
-
-| 指令 | 說明 |
-|------|------|
-| `!機密指令` | 機密手冊 |
-| `!排名 [數量] [伺服器] [職業…]` | 即時經驗排名；職業名可對應 API 時只打該職業榜 |
-| `!測速 [數量] [伺服器]` | 依快照計算練功時速 |
-| `!警報 開 [數量] [伺服器] [旅團名稱]` / `!警報 關` | 僅監控指定伺服器與旅團的自動超速警報（設定會寫入 DB，重啟保留） |
-| `!尋人 [名稱] [伺服器?]` | 依經驗特徵追蹤改名／轉服；可加伺服器縮小範圍 |
-| `!轉服掃描` / `!移民清單` / `!抓包` | 近期轉服候選清單 |
-| `!測試轉移警報` | 確認轉服警報頻道（白名單或轉移警報頻道皆可） |
-
-### 擁有者
-
-| 指令 | 說明 |
-|------|------|
-| `!定時測驗` / `!測試開獎` | 手動發布盲投／提早開獎 |
-| `!重建履歷` / `!重建履歷 全量` | 增量或全量重建 `player_profile` denorm（尋人變慢或健康摘要提示時） |
-| `!伺服器檢查` | 對 `SERVER_MAP` 打 Ranking API 探活 |
-
----
-
-## 背景排程（無需下指令）
-
-| 任務 | 行為 |
-|------|------|
-| 經驗快照 | 約每 **10 分鐘** 抓各服排名寫入 `exp_history` |
-| 超速巡檢 | 需指定伺服器與旅團後執行 `!警報 開`；每 10 分鐘一輪，完整區間去重避免重發；綠訊需 `EXP_ALERT_SEND_CLEAR=1`，旅團查無資料的黃訊每小時最多一次 |
-| 轉服偵測 | 僅在本輪「品質達標服數」≥ `SNAPSHOT_MIN_SERVERS` 時執行；即使未設轉服警報頻道，仍會定期清理過期的 `transfer_missing` 佇列 |
-| Boss 提醒 | 召喚前 10 分鐘內 `@everyone`；錯過（重啟／延遲）會在剩餘分鐘內補送，DB 去重確保只送一次 |
-| 每日盲投 | 依 `QUIZ_POST_TIME`／`QUIZ_REVEAL_TIME` 發布與開獎 |
-| DB 清理 | 每日台北時間 **04:15** 執行（有時間盒，避免拖進白天快照）；從最近 1 次官方轉移窗到現在連續保留，近 **3** 天保留 10 分鐘快照，較舊橋接區同角同服只留首尾；另清過期轉服 log／`alert_dedupe`／`transfer_missing`／`cmd_dedupe`；**不做線上全量** `player_profile` 重建——大量刪除後請停 bot 跑 `cleanup_db.py --for-search`／VACUUM |
-| 健康摘要 | 每週日 09:00（台北）發到 `WAR_ROOM_CHANNEL_ID`（若有設） |
-
-快照「品質達標」條件：該服**總榜成功**，且合併玩家人數 ≥ `SNAPSHOT_MIN_PLAYERS`。部分職業榜失敗仍會寫入可用資料，但該服不計入完整快照門檻，以降低假轉服。
-
----
-
-## 架構
+## 專案結構
 
 | 路徑 | 職責 |
 |------|------|
-| [`bot.py`](bot.py) | 啟動、單例鎖、共用 session／DB、指令去重、自動載入 cogs |
-| [`cogs/`](cogs/) | Discord 指令與 `tasks.loop` 排程 |
-| [`services/`](services/) | 與 Discord 解耦的邏輯（HTTP、排名、測速、轉服、時區、顯示） |
-| [`db/`](db/) | SQLite 連線 PRAGMA、版本化 schema／索引 |
-| [`game_data.py`](game_data.py) | `SERVER_MAP`、Boss 時段等常數 |
-| [`cleanup_db.py`](cleanup_db.py) | **離線**刪過期資料並 VACUUM（會讀 `.env` 的 `DB_PATH`） |
-| [`Dockerfile`](Dockerfile) / [`compose.example.yaml`](compose.example.yaml) | 映像建置時安裝依賴；部署請 `cp compose.example.yaml compose.yaml` 並用 `.env` |
-| [`tests/`](tests/) | 純邏輯單元測試（不連 Discord／beanfun） |
-
-### 資料庫
-
-- 預設檔：`prasia_data.db`（可用 `DB_PATH` 指向 SSD）
-- WAL + `busy_timeout` + mmap／cache；適合單寫入長跑
-- Schema 由 `db.schema.apply_migrations` 版本化；**勿在 cog 內自行 `CREATE TABLE`**
-- 大表索引背景建立；列數過大時啟動會略過以免鎖寫入
-- 壓縮請先**停止 bot**，再執行：
-
-```bash
-python cleanup_db.py
-python cleanup_db.py --days 30 --dry-run
-python cleanup_db.py --for-search --dry-run   # 尋人導向：近3天 ∪ 最近1次轉移窗～結束後再+3天；窗+pad 同角同服只留首尾
-python cleanup_db.py --for-search             # 實際刪除、VACUUM，並建立尋人索引 + player_profile（NAS 大庫必做）
-python cleanup_db.py --build-indexes          # 僅離線建索引（大庫啟動時會略過）
-python cleanup_db.py --wipe-history   # 清空歷史表含 transfer_missing（慎用）
-```
-
-> `exp_history` 超過約 5 萬筆時，bot 啟動**不會**自動建索引（避免鎖庫）。清庫後務必跑 `--for-search` 或 `--build-indexes`，否則 `!尋人` 仍會全表掃描而很慢。
->
-> NAS 部署：最近 3 天每 10 分鐘保留一輪，確保警報即時；上次官方轉移窗至最近 3 天之間會連續保留，但每日清理成同角同服首尾，避免時間斷層與容量暴增。尋人逾時時請**停 bot** 後跑 `--for-search`（含 VACUUM）。
->
-> `--wipe-history` 會一併清空 `transfer_missing`（消失佇列），避免舊列在下一轉移窗誤報。
->
-> 離線 `cleanup_db.py` 會拒絕在本機 `.bot.lock` 仍被佔用時清理。請先停 bot；緊急才加 `--force`（會印出警告）。
-
-### HTTP／Ranking
-
-- 共用 [`services/beanfun_http.py`](services/beanfun_http.py)：semaphore（預設併發 5）、timeout／5xx 重試、短 TTL 快取
-- 排名客戶端：[`services/ranking_api.py`](services/ranking_api.py)
-- 時間一律 **Asia/Taipei**（[`services/timeutil.py`](services/timeutil.py)）
+| [`bot.py`](bot.py) | 啟動生命週期、單例檔案鎖、共用 HTTP Session／DB 連線、指令去重、關鍵模組檢核 |
+| [`cogs/`](cogs/) | Discord 指令與 `tasks.loop` 背景排程（11 個模組） |
+| [`services/`](services/) | 與 Discord 解耦的核心領域邏輯（HTTP、排名、測速、轉服偵測、尋人引擎、保留視窗） |
+| [`db/`](db/) | SQLite PRAGMA 調校、讀寫分離連線、版本化 Schema Migration（v10）與檔案鎖 |
+| [`cleanup_db.py`](cleanup_db.py) | 離線資料瘦身、VACUUM、建索引與履歷重建工具（支援 `--dry-run`／`--for-search`） |
+| [`game_data.py`](game_data.py) | `SERVER_MAP`、時空縫隙首領時段常數 |
+| [`tests/`](tests/) | 29 支純邏輯與 SQLite 整合單元測試（無需連 Discord／官網） |
+| [`Dockerfile`](Dockerfile) / [`compose.example.yaml`](compose.example.yaml) | 非 `root` 容器映像與 Docker Compose 部署範例 |
 
 ---
 
-## 開發與 CI
+## 快速開始
+
+### 需求
+- Python **3.10+**（CI 驗證 3.10 與 3.12）
+- Discord Bot 開啟 **Message Content Intent**（不需 Members Intent）
+
+### 本機執行
 
 ```bash
-pytest -q
+pip install -r requirements.txt
+cp .env.example .env   # Windows: copy .env.example .env
+# 編輯 .env 填入 DISCORD_TOKEN 與頻道 ID
+python bot.py
+```
+
+### Docker Compose
+
+```bash
+cp .env.example .env
+cp compose.example.yaml compose.yaml
+docker compose up -d --build
+```
+
+容器預設以非 `root` 使用者（`appuser`, UID 1000）執行，資料掛載於 `/data/prasia_data.db`。
+
+---
+
+## 功能與指令一覽
+
+前綴為 `!`；`尋人`／`排名`／`測速` 另支援 Hybrid Slash Commands。
+
+### 機密戰情指令（限 `ALLOWED_COMMAND_CHANNELS`，支援討論串／論壇父頻道）
+
+| 指令 | 說明 |
+|------|------|
+| `!機密指令` | 機密操作手冊 |
+| `!排名 [數量] [伺服器] [職業…]` | 即時經驗排名；可對應職業時僅打單一職業榜 |
+| `!測速 [數量] [伺服器]` | 依 10 分鐘快照計算練功時速 |
+| `!警報 開 [數量] [伺服器] [旅團名稱]` / `!警報 關` | 指定伺服器與旅團之自動超速警報（設定持久化至 DB） |
+| `!尋人 [名稱] [伺服器?]` | 依經驗軌跡與官方轉移窗追蹤改名／跨服，附正確性回饋按鈕（寫入 `search_feedback`） |
+| `!轉服掃描` / `!移民清單` / `!抓包` | 全庫因果時間窗特徵碰撞掃描 |
+| `!測試轉移警報` | 驗證轉服警報頻道設定 |
+
+### 公開與擁有者指令
+
+| 權限 | 指令 | 說明 |
+|------|------|------|
+| 公開 | `!指令`、`!討伐`、`!稅收 [數量] [伺服器]`、`!時空` | 公開手冊、跨服討伐重排、據點鑽石／紅寶稅收、首領時段 |
+| 公開 | `!鍊成 [階級]`、`!塔羅`、`!星座 [星座]`、`!測驗` | 四合一鍊成模擬、每日塔羅、科技紫微網星座快取、即時心理測驗 |
+| 擁有者 | `!定時測驗` / `!測試開獎`、`!重建履歷 [全量]`、`!伺服器檢查` | 盲投控制、重建 `player_profile` denorm、對 `SERVER_MAP` 探活 |
+
+### 自動背景排程
+
+| 排程 | 頻率 | 行為 |
+|------|------|------|
+| 經驗快照 | 每 10 分鐘 | 抓各服總榜＋職業榜寫入 `exp_history`，失效尋人快取 |
+| 超速巡檢 | 每 10 分鐘 | 針對指定伺服器與旅團巡檢，區間去重避免洗版 |
+| 轉服偵測 | 每 10 分鐘 | 達品質門檻才觸發比對，並定期清理過期 `transfer_missing` 佇列 |
+| Boss 提醒 | 每 1 分鐘 | 召喚前 10 分鐘內 `@everyone`，重啟錯過時於剩餘分鐘補送且 DB 去重 |
+| 每日盲投 | 依設定時段 | 依 `QUIZ_POST_TIME`／`QUIZ_REVEAL_TIME` 發布與開獎，重啟自動復原投票 |
+| DB 瘦身維護 | 每日 04:15 | 時間盒分批刪除保留窗外資料，錯開整點快照；不於線上執行 VACUUM |
+| 健康摘要 | 每週日 09:00 | 彙報資料表筆數、最近快照、索引與 denorm 覆蓋狀態至戰情室 |
+
+---
+
+<details>
+<summary><strong>環境變數與資料庫維運細節（點擊展開）</strong></summary>
+
+### 環境變數摘要（完整說明見 [`.env.example`](.env.example)）
+
+| 變數 | 必填 | 說明 |
+|------|------|------|
+| `DISCORD_TOKEN` | 是 | Discord Bot Token |
+| `ALLOWED_COMMAND_CHANNELS` | 是 | 機密指令白名單頻道 ID（逗號分隔；**留空＝全拒絕**） |
+| `EXP_ALERT_CHANNEL_ID` | 建議 | 超速警報頻道 ID |
+| `TRANSFER_ALERT_CHANNEL_ID` | 選填 | 轉服／改名警報頻道 ID |
+| `BOSS_REMINDER_CHANNEL_ID` | 建議 | 時空縫隙 Boss 提醒頻道 ID |
+| `QUIZ_CHANNEL_ID` | 建議 | 每日盲投測驗頻道 ID |
+| `WAR_ROOM_CHANNEL_ID` | 選填 | 戰情室日誌／錯誤／每週健康摘要頻道 |
+| `DB_PATH` | 選填 | SQLite 路徑（預設 `prasia_data.db`，建議放本機 SSD） |
+| `SKIP_DB_QUICK_CHECK` | 選填 | 設 `1` 略過啟動 `PRAGMA quick_check`（大庫／NAS 建議） |
+| `RANKING_CACHE_TTL` | 選填 | Ranking API 成功快取秒數（預設 `45`；`0`＝關閉） |
+| `SHOW_HOST_IN_PRESENCE` | 選填 | 設 `1` 時於 Discord 狀態列附加主機名與 PID（預設關閉） |
+
+### 離線資料庫壓縮與索引維護
+
+執行 `cleanup_db.py` 前請先停止 bot（偵測到 `.bot.lock` 佔用會拒絕執行）：
+
+```bash
+python cleanup_db.py --for-search --dry-run   # 預覽尋人導向瘦身範圍
+python cleanup_db.py --for-search             # 刪除、VACUUM 並重建尋人索引與 player_profile
+python cleanup_db.py --build-indexes          # 僅離線建立索引
+python cleanup_db.py --wipe-history           # 清空歷史表含 transfer_missing（慎用）
+```
+
+> 低 I/O／NAS 環境維運建議：同一 `DB_PATH` 僅執行單一實例、將 `DB_PATH` 置於本機 SSD（NAS 僅作備份目標）、大庫啟用 `SKIP_DB_QUICK_CHECK=1`。
+
+</details>
+
+---
+
+## 開發、測試與 CI
+
+```bash
+pip install -r requirements-dev.txt
 ruff check .
 python -X utf8 -m mypy services db bot.py cogs cleanup_db.py
+pytest -q --cov=services --cov=db --cov-report=term-missing
 ```
 
-推送／PR 會跑 GitHub Actions：本機同款 `ruff` + `pytest` + `mypy`（不連 Discord／beanfun）。
+GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）於每次 Push / PR 自動在 Python **3.10** 與 **3.12** 執行上述全部檢查。
 
 ---
 
-## 授權與免責
+## 授權與免責聲明
 
-本專案為旅團自用輔助工具，與遊戲橘子／官方無關。排名與戰況資料來自公開官網 API，使用請遵守 Discord 與遊戲服務條款。
+本專案採用 [MIT License](LICENSE) 授權。本專案為非官方旅團輔助工具，與遊戲橘子／官方無關；所有戰況資料均來自官網公開 API，使用時請遵守 Discord 與遊戲服務條款。

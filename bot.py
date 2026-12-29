@@ -280,9 +280,16 @@ async def on_ready():
             logger.warning(f"應用程式指令同步失敗: {e}")
 
     try:
-        await bot.change_presence(
-            activity=discord.Game(name=f"戰情雷達 | {host[:12]}#{os.getpid()}")
+        show_host = os.getenv("SHOW_HOST_IN_PRESENCE", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        presence_name = (
+            f"戰情雷達 | {host[:12]}#{os.getpid()}" if show_host else "戰情雷達"
         )
+        await bot.change_presence(activity=discord.Game(name=presence_name))
     except discord.HTTPException as e:
         logger.warning(f"無法更新 presence: {e}")
 

@@ -59,8 +59,8 @@ def _get_quiz_cog(interaction: discord.Interaction):
 
 
 class QuizButton(discord.ui.Button):
-    def __init__(self, label, custom_id, result_text, style):
-        super().__init__(label=label, custom_id=custom_id, style=style)
+    def __init__(self, label, result_text, style):
+        super().__init__(label=label, style=style)
         self.result_text = result_text
 
     async def callback(self, interaction: discord.Interaction):
@@ -71,8 +71,8 @@ class QuizButton(discord.ui.Button):
 
 
 class QuizView(discord.ui.View):
-    def __init__(self, question_data):
-        super().__init__(timeout=None)
+    def __init__(self, question_data, *, timeout: float | None = 3600.0):
+        super().__init__(timeout=timeout)
         styles = [
             discord.ButtonStyle.primary,
             discord.ButtonStyle.secondary,
@@ -82,7 +82,7 @@ class QuizView(discord.ui.View):
         for i, (key, text) in enumerate(question_data["options"].items()):
             self.add_item(
                 QuizButton(
-                    text, f"quiz_{key}", question_data["results"][key], styles[i % len(styles)]
+                    text, question_data["results"][key], styles[i % len(styles)]
                 )
             )
 
